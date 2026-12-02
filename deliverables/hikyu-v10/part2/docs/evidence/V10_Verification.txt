@@ -1,0 +1,33 @@
+V10 verification, November 23, 2026 — isolated synthetic Linux demo.
+The application ran in native Saltcorn, Flowable and PostgreSQL. Browser roles were operated by one tester.
+[INFO] Tests run: 6, Failures: 0, Errors: 0, Skipped: 0
+[INFO] BUILD SUCCESS
+V10 Transactions: http://127.0.0.1:8597/page/transactions
+PASS 1 — Real classifier, agent handoff, BPMN payment task and exact assignee
+PASS 2 — Audit receipt access, data minimization and connector authorization
+PASS 3 — Same-role impostor, ordinary reviewer, stale version and missing CSRF rejected
+PASS 4 — Human completion, persisted PostgreSQL terminal state and Flowable audit after reload
+PASS 5 — Non-payment case follows the V9 reviewer group path
+PASS 6 — Ambiguous description can be referred by an agent and rejected by a specialist
+PASS 7 — All tested review paths left accounts and ledger rows unchanged
+PASS 8 — V9 Active Filters clears and keyboard focus returns to Keyword
+Results: 8 passed
+PASS — Actual Flowable outage returns retryable audit 503 and preserves PostgreSQL terminal state
+PASS — Controlled classifier process failure triggers actual Flowable manual triage and referral
+PASS — Normal model restored and the original Flowable receipt survives the engine restart
+PASS Unauthenticated JSON request returns 401
+PASS Live Transactions page loads and pages through the owned ledger
+PASS Keyboard submit combines UTC dates, type and literal case-insensitive keyword beyond newest 100 rows
+PASS Reversed dates show an associated error
+PASS Server rejects invalid filter input and enforces session ownership
+PASS Injected HTTP failure retains filters and retry reaches the real API
+PASS Empty results and reset return to the expected states
+PASS Mobile panel fits, Tab reaches Apply filters, and no page errors occur
+PASS Filtering leaves synthetic transaction rows unchanged
+PASS 9 V9 integration checks
+PASS 5 CSV checks
+ℹ tests 15
+ℹ pass 15
+ℹ fail 0
+Ran 9 tests in 1.456s
+OK

@@ -1,0 +1,41 @@
+{
+  "checks": [
+    {
+      "id": "P2-01",
+      "expected": "Trusted HTTPS responds, plaintext redirects or rejects writes, privileged and anonymous data paths are blocked.",
+      "actual": "Verified CA-trusted HTTPS, HTTP 308/426, generic API/admin/engine routes 404, and anonymous data requests 401.",
+      "status": "Pass"
+    },
+    {
+      "id": "P2-02",
+      "expected": "The same authenticated session reads the ledger on both healthy web replicas.",
+      "actual": "Eight authenticated requests reached web-1 and web-2, secure cookie attributes were present, and all ten application pages returned 200.",
+      "status": "Pass"
+    },
+    {
+      "id": "P2-03",
+      "expected": "A customer sees only their transactions and their support records.",
+      "actual": "The fixture owner saw one matching row and the other customer saw zero, foreign transaction submission returned 403, and another customer's case and audit were unavailable.",
+      "status": "Pass"
+    },
+    {
+      "id": "P2-04",
+      "expected": "Only the named specialist can complete the payment task with a fresh version and valid CSRF token.",
+      "actual": "Wrong specialist, ordinary reviewer and unauthorized engine audit returned 403, stale version returned 409, and missing CSRF left the case open.",
+      "status": "Pass"
+    },
+    {
+      "id": "P2-05",
+      "expected": "Stop one web process, keep the same session, commit an approval on the survivor, then restore both.",
+      "actual": "Readiness showed web-1 down and web-2 up. Existing customer and specialist sessions read and wrote through web-2. The owner saw Completed and both replicas returned healthy.",
+      "status": "Pass"
+    },
+    {
+      "id": "P2-06",
+      "expected": "Proxy and workflow logs correlate using generated IDs and omit tested sensitive fields.",
+      "actual": "Matched submission and decision across JSON logs by request ID, case ID and replica. Scanned logs for synthetic credentials, session cookies, tokens, query markers, descriptions and comments.",
+      "status": "Pass"
+    }
+  ],
+  "verified_case_count": 1
+}
