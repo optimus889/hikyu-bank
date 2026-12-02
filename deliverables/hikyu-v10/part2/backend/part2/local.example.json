@@ -1,8 +1,0 @@
-{
-  "https_port": 8643,
-  "http_port": 8680,
-  "replica_port": 8598,
-  "app_port": 8597,
-  "workflow_port": 8596,
-  "database_port": 55616
-}

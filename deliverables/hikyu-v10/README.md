@@ -1,6 +1,6 @@
 # Hikyu Bank V10
 
-[Version 10 Part 2 source and setup](part2/README.md) adds the HTTPS entry point, role isolation, two Saltcorn replicas, and local verification scripts.
+[Version 10 Part 2 source ZIP](Hikyu_Bank_V10_Part2_Source.zip) includes the HTTPS entry point, role isolation, two Saltcorn replicas, and local verification scripts. Open the README in the archive for setup and testing instructions.
 
 The [V10 source ZIP](Hikyu_Bank_V10_UI_Redesign.zip) contains the V10 Payment Exception Review, the redesigned Saltcorn banking interface, the reproducible setup and the paired Transactions screenshots. It builds on the supplied Version9.zip and includes the preserved V9 transaction filters, paging and independently dated CSV export.
 
