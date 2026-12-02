@@ -1,0 +1,179 @@
+.v9-transactions {
+  min-inline-size: 0;
+}
+.v9-transactions .v9-workspace {
+  display: grid;
+  grid-template-columns: minmax(0, 2.05fr) minmax(0, 1fr);
+  gap: 0.9rem;
+  margin-block-end: clamp(1.2rem, 2.8vw, 1.9rem);
+}
+.v9-transactions .v9-workspace h2 {
+  margin: 0 0 0.18rem;
+}
+.v9-transactions .v9-statement summary {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: .8rem;
+  cursor: pointer;
+  list-style: none;
+}
+.v9-transactions .v9-statement summary::-webkit-details-marker { display: none; }
+.v9-transactions .v9-statement summary::after {
+  content: "";
+  width: .52rem;
+  height: .52rem;
+  border: solid var(--bank-muted);
+  border-width: 0 2px 2px 0;
+  transform: rotate(45deg);
+}
+.v9-transactions .v9-statement[open] summary::after { transform: rotate(225deg); }
+.v9-transactions .v9-help {
+  margin: 0 0 0.95rem;
+  color: var(--bank-muted);
+  font-size: 0.86rem;
+}
+.v9-transactions .v9-filters,
+.v9-transactions .bank-statement-form {
+  display: grid;
+  gap: 0.65rem;
+}
+.v9-transactions .v9-filters {
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+}
+.v9-transactions .bank-statement-form {
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  align-items: end;
+}
+.v9-transactions .bank-statement-form label {
+  margin: 0 !important;
+}
+.v9-transactions .bank-statement-form button {
+  grid-column: 1 / -1;
+  justify-self: start;
+}
+.v9-transactions .v9-filters label {
+  display: block;
+  margin-bottom: 0.3rem;
+}
+.v9-transactions .v9-actions {
+  display: flex;
+  grid-column: 1 / -1;
+  flex-wrap: wrap;
+  gap: 0.55rem;
+}
+.v9-transactions #v9-error {
+  margin: 0.75rem 0 0.45rem;
+  padding: 0.64rem 0.8rem;
+  background: #faeeec;
+  color: #832c27;
+  border-radius: 7px;
+  font-weight: 630;
+}
+.v9-transactions #v9-status {
+  color: var(--bank-muted);
+  font-size: 0.9rem;
+  margin: 0;
+}
+.v9-transactions .v9-ledger-heading {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 0.3rem 1rem;
+}
+.v9-transactions .v9-ledger-heading h2 {
+  margin: 0;
+}
+.v9-transactions .v9-active-filters {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 0.26rem 0.75rem;
+  margin: 0.5rem 0 0.65rem;
+}
+.v9-transactions .v9-active-filters h3,
+.v9-transactions .v9-active-filters p {
+  margin: 0;
+  font-size: 0.85rem;
+}
+.v9-transactions .v9-active-filters p {
+  color: var(--bank-muted);
+  overflow-wrap: anywhere;
+}
+.v9-transactions .v9-results:has(table[hidden]) {
+  border: 0;
+}
+.v9-transactions .v9-results table {
+  min-width: 40rem;
+}
+.v9-transactions .v9-results td:first-child {
+  font-weight: 665;
+  overflow-wrap: anywhere;
+}
+.v9-transactions .v9-results td:nth-child(4) {
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+.v9-transactions .v9-results td:last-child {
+  font-weight: 685;
+  white-space: nowrap;
+}
+.v9-transactions .amount-in {
+  color: #17633d;
+}
+.v9-transactions .amount-out {
+  color: #8b332b;
+}
+.v9-transactions .v9-pagination {
+  margin-top: 0.9rem;
+  justify-content: end;
+}
+.v9-transactions .v9-scroll-hint {
+  display: none;
+  margin: 0.45rem 0 0;
+  color: var(--bank-muted);
+  font-size: 0.83rem;
+}
+
+@media (max-width: 950px) {
+  .v9-transactions .v9-filters {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+@media (max-width: 710px) {
+  .v9-transactions .v9-workspace {
+    grid-template-columns: 1fr;
+    gap: 0.68rem;
+  }
+  .v9-transactions .v9-help {
+    margin-bottom: 0.55rem;
+  }
+  .v9-transactions .v9-results table {
+    --ledger-name-width: max(10.5rem, calc(100vw - 2 * var(--bank-gap) - 7rem));
+    width: calc(var(--ledger-name-width) + 31rem);
+    min-width: 0;
+    table-layout: fixed;
+  }
+  .v9-transactions .v9-results th {
+    width: 8rem;
+  }
+  .v9-transactions .v9-results th:first-child {
+    width: var(--ledger-name-width);
+  }
+  .v9-transactions .v9-results th:last-child {
+    width: 7rem;
+  }
+  .v9-transactions .v9-results:has(table:not([hidden])) + .v9-scroll-hint {
+    display: block;
+  }
+  .v9-transactions .v9-results :is(td, th):last-child {
+    position: sticky;
+    right: 0;
+    background: #fff;
+    border-left: 1px solid var(--bank-border);
+  }
+  .v9-transactions .v9-results th:last-child {
+    background: #eef2f6;
+  }
+}

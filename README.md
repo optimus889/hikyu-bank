@@ -1,5 +1,7 @@
 # Hikyu Bank V5 — Batch 2
 
+For Hikyu Bank V10 Part 2, see the [standalone Saltcorn and Flowable source](deliverables/hikyu-v10/part2/README.md) for HTTPS, role isolation, two web replicas, and reproducible local verification.
+
 Spring Boot serves both the web pages and REST API. Start the backend once; no separate frontend server is required.
 
 For the independent Saltcorn + Flowable + Zapier V7 delivery, see [Hikyu Bank V7](deliverables/hikyu-v7/README.md). It includes source, configuration and fresh local evidence; live Zapier/Google end-to-end acceptance remains pending.
