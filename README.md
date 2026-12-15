@@ -399,15 +399,13 @@ Detailed results are in [docs/TEST-RESULTS.md](docs/TEST-RESULTS.md), and manual
 
 ## Screenshots
 
-<!-- Replace the placeholders below with real screenshots, e.g. docs/screenshots/*.png -->
-
 | Sign-in | Overview |
 |---|---|
-| _Screenshot placeholder_ | _Screenshot placeholder_ |
+| ![Sign-in page](docs/screenshots/sign-in.png) | ![Overview dashboard](docs/screenshots/overview.png) |
 
 | Pay & Transfer | Transaction history |
 |---|---|
-| _Screenshot placeholder_ | _Screenshot placeholder_ |
+| ![Pay & Transfer](docs/screenshots/pay-transfer.png) | ![Transaction history](docs/screenshots/transactions.png) |
 
 ## Team
 

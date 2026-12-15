@@ -399,15 +399,13 @@ python3 scripts/tests/test_startup.py
 
 ## 截图
 
-<!-- 把下面的占位替换成真实截图，例如 docs/screenshots/*.png -->
-
 | 登录 | 首页概览 |
 |---|---|
-| _截图占位_ | _截图占位_ |
+| ![登录页](docs/screenshots/sign-in.png) | ![首页概览](docs/screenshots/overview.png) |
 
 | 付款与转账 | 交易记录 |
 |---|---|
-| _截图占位_ | _截图占位_ |
+| ![付款与转账](docs/screenshots/pay-transfer.png) | ![交易记录](docs/screenshots/transactions.png) |
 
 ## 团队与分工
 
