@@ -1,312 +1,422 @@
-# Hikyu Bank V5 — Batch 2
+English | [简体中文](README.zh-CN.md)
 
-For Hikyu Bank V10 Part 2, see the [standalone Saltcorn and Flowable source ZIP](deliverables/hikyu-v10/Hikyu_Bank_V10_Part2_Source.zip) for HTTPS, role isolation, two web replicas, and reproducible local verification.
+# Hikyu Bank
 
-Spring Boot serves both the web pages and REST API. Start the backend once; no separate frontend server is required.
+A full-stack online banking simulator built with Spring Boot and PostgreSQL. It covers accounts, transfers, peer-to-peer payments, bill pay, card controls, budgets and statement export, with a focus on transactional correctness and layered backend design.
 
-For the independent Saltcorn + Flowable + Zapier V7 delivery, see [Hikyu Bank V7](deliverables/hikyu-v7/README.md). It includes source, configuration and fresh local evidence; live Zapier/Google end-to-end acceptance remains pending.
+> Team project for **ITC6670** at Northeastern University (three members). All money, accounts, SMS/email codes and billers are simulated.
 
-**For first-run testing, use [the separate demo database](#start-safely-with-a-separate-demo-database). The normal local/cloud launchers retain your existing database destinations and require approval before upgrading V4.**
+---
 
-For the prompt-engineering UI increment, see [Hikyu Bank V8](deliverables/hikyu-v8/README.md). The existing Saltcorn source is updated incrementally; the V7 download is preserved.
+## Contents
 
-## Requirements
+- [Features](#features)
+- [Tech Stack](#tech-stack)
+- [Architecture](#architecture)
+- [Backend Design Highlights](#backend-design-highlights)
+- [Project Structure](#project-structure)
+- [Running Locally](#running-locally)
+- [Configuration](#configuration)
+- [API](#api)
+- [Testing](#testing)
+- [Screenshots](#screenshots)
+- [Team](#team)
+- [Versions](#versions)
 
-- JDK 17 or later, including `java` and `javac`.
-- Internet access on the first run to download Maven and project dependencies. Maven is provided by the included wrapper.
-- **Local mode:** Docker Desktop / Docker Engine with Docker Compose v2 running.
-- **Cloud mode:** An existing Supabase PostgreSQL connection configured in `.env.supabase`. Docker is not required.
+## Features
 
-This V5 revision includes additive V5–V8 migrations. Existing V4 databases are guarded against an accidental upgrade; read the V5 database instructions below before using them.
+| Area | What it does |
+|---|---|
+| **Sign-in & registration** | Username/password, then a simulated SMS or email one-time code **plus** a four-digit card PIN. Self-service registration opens Checking and Saving accounts with synthetic balances. |
+| **Accounts** | Checking, Saving and Credit accounts; open additional products; account nicknames. |
+| **Transfers** | Move money between your own Checking and Saving accounts. Each transfer writes one receipt and two linked ledger legs. |
+| **Peer-to-peer payments** | Pay another Hikyu user by username after recipient lookup; requires PIN and a payment code. |
+| **Payment verification** | Payment codes are bound to a SHA-256 hash of the exact request (accounts, amount, note, idempotency key) and expire after a short window. A login code cannot authorize a payment. |
+| **Cards, bill pay & credit** | Debit/credit card purchases, card lock/unlock, credit-card repayment, and bill payment to saved billers (electric, internet, water, rent). |
+| **Saved payees & budgets** | Manage saved peer and biller recipients; monthly category budgets with spent/remaining. |
+| **Transaction history & export** | Server-side filters (date, amount, type, account, category, text), sorting and pagination; CSV statement export. |
+| **Reminders & notifications** | Low-balance and large-transaction rules fire inside the same database transaction as the payment and land in an in-app inbox. |
+| **Settings** | Notification preferences, password change, PIN change and "sign out of all sessions". |
+| **Assistant** | A rule-based spending assistant that summarizes balances and spending. It is read-only and cannot move money or run SQL. See [Assistant](#assistant). |
 
-## Quick Start on macOS / Linux
+## Tech Stack
 
-1. Extract the project ZIP and open Terminal in the project root—the directory containing `start.sh`, `compose.yaml`, and `backend/`.
-2. Set executable permissions once:
+| Layer | Technology |
+|---|---|
+| Language / runtime | Java 17 |
+| Framework | Spring Boot 3.5 (`spring-boot-starter-web`, `spring-boot-starter-jdbc`, `spring-boot-starter-validation`), `spring-security-crypto` (BCrypt) |
+| Data access | Spring `JdbcTemplate` with hand-written, parameterized SQL (no JPA/ORM) |
+| Database | PostgreSQL 17, schema managed by Flyway (8 migrations) |
+| Frontend | HTML, CSS and vanilla JavaScript ES modules, served by Spring Boot from the same origin |
+| Build | Maven Wrapper (`./mvnw`) |
+| Testing | JUnit 5, `@SpringBootTest`, MockMvc, real PostgreSQL; Node.js `node:test` for the frontend |
+| Infrastructure | Docker Compose for local PostgreSQL; Supabase for a cloud PostgreSQL option |
 
-```sh
-chmod +x start.sh backend/mvnw
+## Architecture
+
+The backend follows the four-layer structure described in [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md). Each layer only calls the one below it, and authoritative financial rules live in the application and database layers, never in the UI.
+
+```mermaid
+flowchart TB
+    subgraph UI["UI layer"]
+        FE["Static HTML / CSS / ES modules<br/>(frontend/)"]
+        CTRL["REST controllers<br/>web.controller"]
+        SEC["ApiSessionInterceptor<br/>ApiExceptionHandler"]
+    end
+    subgraph APP["Application layer"]
+        SVC["Services<br/>TransferService · PaymentService · BankingService<br/>PaymentAuthorizationService · SecurityService · AuthService ..."]
+        GW["AssistantGateway<br/>(RuleBasedAssistantGateway)"]
+    end
+    subgraph DAL["Data access layer"]
+        REPO["Repositories<br/>JdbcTemplate + parameterized SQL"]
+    end
+    subgraph DB["Database"]
+        PG[("PostgreSQL · schema hikyu<br/>Flyway V1–V8")]
+    end
+    FE -- "JSON over HTTP<br/>session cookie" --> SEC --> CTRL
+    CTRL --> SVC
+    SVC --> GW
+    SVC --> REPO
+    REPO --> PG
 ```
 
-3. Choose one database mode:
+### Data model
 
-```sh
-# Local Docker PostgreSQL
-./start.sh local
+The `hikyu` schema has 18 tables. All primary keys are `UUID` and all money columns are `NUMERIC`. The diagram shows the core tables only.
+
+```mermaid
+erDiagram
+    users ||--o{ accounts : owns
+    users ||--o{ transfers : initiates
+    users ||--o{ peer_payments : "sends / receives"
+    users ||--o{ financial_operations : initiates
+    users ||--o{ saved_payees : saves
+    users ||--o{ budgets : sets
+    users ||--o{ payment_verifications : requests
+    accounts ||--o{ transactions : "ledger legs"
+    accounts ||--o| card_controls : "card state"
+    accounts ||--o{ alerts : watches
+    transfers ||--|{ transactions : "2 legs"
+    peer_payments ||--|{ transactions : "2 legs"
+    financial_operations ||--|{ transactions : produces
+    saved_payees ||--o{ financial_operations : "bill payee"
+    alerts ||--o{ notifications : triggers
+
+    users {
+        uuid id PK
+        varchar username UK
+        varchar password_hash
+        varchar pin_hash
+        bigint auth_version
+    }
+    accounts {
+        uuid id PK
+        uuid user_id FK
+        varchar type
+        numeric balance
+        numeric credit_limit
+        varchar status
+    }
+    transactions {
+        uuid id PK
+        uuid account_id FK
+        numeric amount
+        varchar kind
+        uuid transfer_id FK
+        uuid peer_payment_id FK
+        uuid operation_id FK
+    }
+    transfers {
+        uuid id PK
+        uuid user_id FK
+        uuid source_account_id FK
+        uuid target_account_id FK
+        numeric amount
+        uuid idempotency_key
+    }
+    peer_payments {
+        uuid id PK
+        uuid sender_id FK
+        uuid recipient_id FK
+        numeric amount
+        uuid idempotency_key
+    }
+    financial_operations {
+        uuid id PK
+        uuid user_id FK
+        varchar kind
+        numeric amount
+        uuid payee_id FK
+        uuid idempotency_key
+    }
 ```
 
-```sh
-# Supabase PostgreSQL
-./start.sh cloud
-```
+Other tables: `user_preferences`, `alert_events`, `peer_alert_events`, `financial_alert_events`, `notification_recipients` and `notification_account_links`.
 
-Alternatively, run `./start.sh` and select **1** for local or **2** for cloud.
+## Backend Design Highlights
 
-4. Keep the terminal open. Wait for `Started HikyuBankApplication`, then open:
+### Layering
+- **Controllers** (`web.controller`) only bind and validate requests (`@Valid`, Bean Validation) and take the user ID from the session. They contain no business rules.
+- **Services** (`application.service`) own workflows: ownership checks, amount and PIN rules, idempotency and alert evaluation.
+- **Repositories** (`dataaccess`) own every SQL statement and row mapping. Core entities are accessed through interfaces in `dataaccess.repository`, and the JDBC implementations live in `dataaccess.postgresql`. Services never build SQL themselves.
 
-**http://localhost:8080/login.html**
+### Transactions and row locking
+- Every money-moving operation is a single `@Transactional` unit. It writes the receipt, both ledger legs, balance updates and any triggered notifications. If any step fails, the whole operation rolls back. A test deliberately breaks the second ledger leg to prove this.
+- Contention is serialized with **`SELECT ... FOR UPDATE`**:
+  1. Lock the user row first, so idempotency checks are serialized even across app instances.
+  2. Lock both account rows `ORDER BY id`, giving a consistent lock order that avoids deadlocks between concurrent transfers.
+- **Idempotency**: each request carries an `idempotency_key` that is unique per user. Replaying the same key returns the original receipt. Reusing it with a different payload returns `409 IDEMPOTENCY_CONFLICT`.
+- **Database-level integrity** backs up the service checks:
+  - Composite foreign keys such as `(user_id, account_id)` make it impossible to record a transfer against someone else's account.
+  - `CHECK` constraints enforce non-negative balances and valid operation kinds.
+  - A dedicated test class verifies these constraints directly against PostgreSQL.
+- CSV statement export runs in a read-only `REPEATABLE READ` transaction, so each file is a consistent snapshot.
 
-Both modes run the website on your computer. Cloud mode changes the database destination; it does not publish the website online. Local and cloud data are independent and do not synchronize automatically.
+### Authentication and session security
+- **Two-step sign-in**: the password is checked first, then a simulated one-time code **and** the four-digit PIN are required. Failed logins and code attempts are rate-limited.
+- **Server-side sessions**: `ApiSessionInterceptor` guards every `/api/v1/**` route except `/auth/**` and `/health`.
+  - Cookies are `HttpOnly` and `SameSite=Strict`.
+  - The session ID is rotated after verification (`changeSessionId`).
+  - Sessions expire after 30 minutes.
+- **Revocation via `auth_version`**: the session stores the user's credential generation at sign-in. Every protected request compares it with `users.auth_version`. Changing the password or PIN, or using "sign out everywhere", increments the value and invalidates all existing sessions at once.
+- **Hashing**: passwords and PINs are hashed with BCrypt (`spring-security-crypto`). Payment codes are stored only as hashes.
+- **CSRF defense**: every write request must carry an `X-Hikyu-Request: web` header. No permissive CORS is configured, so a cross-origin page cannot add it without a preflight.
 
-## Local Database Setup
+### Error handling
+`ApiExceptionHandler` (`@RestControllerAdvice`) maps every failure to a uniform `{code, message}` JSON body with the right HTTP status:
 
-The current `compose.yaml` binds the existing data volume:
+| Source | Result |
+|---|---|
+| Domain `BankException` | `400` / `401` / `404` / `409` / `429` as raised |
+| Bean Validation failures | `400` with readable messages |
+| Malformed JSON or unknown fields | `400` (unknown fields are rejected by configuration) |
+| `DataIntegrityViolationException` | `409` |
+| Other database errors | Generic `503`, with no SQL or stack traces leaked |
+
+### Parameterized SQL
+All SQL is written by hand and executed through `JdbcTemplate` with `?` placeholders. User input is never concatenated into a query. Every business query is scoped by an owner predicate (`WHERE user_id = ?`), so a missing or foreign resource returns `404`.
+
+### Assistant
+The assistant runs behind an `AssistantGateway` interface. The default and only deployed implementation is `RuleBasedAssistantGateway`, a local rule engine that answers from the user's own accounts and transactions with no network calls.
+
+An `OpenAiAssistantGateway` adapter exists only as a conditionally-enabled interface implementation (`HIKYU_AI_MODE=openai`). It was never configured or deployed, and **the system does not call any AI model**. Either way, the assistant is read-only: it cannot write SQL, move money or call any banking operation.
+
+## Project Structure
 
 ```text
-hikyu-bank-project_hikyu_postgres_data
+hikyu-bank/
+├── backend/
+│   ├── pom.xml                       # Maven build; packages ../frontend as static resources
+│   ├── mvnw                          # Maven Wrapper
+│   └── src/
+│       ├── main/hikyubank/           # Java sources (non-standard root, configured in pom.xml)
+│       │   ├── web/                  # controller/, security/ (ApiSessionInterceptor), error/ (ApiExceptionHandler), session/
+│       │   ├── application/          # service/, auth/, dto/, model/, exception/, integration/ (AssistantGateway)
+│       │   ├── dataaccess/           # repository/ (interfaces), postgresql/ (JdbcTemplate implementations)
+│       │   ├── config/               # Spring configuration, migration guards
+│       │   └── storage/              # Demo data seeder
+│       ├── main/resources/
+│       │   ├── application.yml
+│       │   └── db/migration/         # Flyway V1__ … V8__
+│       └── test/                     # JUnit 5 integration, constraint and adapter tests
+├── frontend/                         # HTML pages, css/, js/ (api/, auth/, components/, views/), tests/
+├── docs/                             # ARCHITECTURE.md, API.md, postman/, TEST-RESULTS.md, MANUAL-TESTS.md
+├── scripts/                          # database.sh (launcher helpers), test-databases.sql, tests/
+├── compose.yaml                      # Local PostgreSQL (uses a pre-existing named volume)
+├── compose.test.yaml                 # Fresh, isolated PostgreSQL for demo and tests (port 55432)
+├── start.sh / start.cmd              # Launchers: ./start.sh [local|cloud]
+└── .env*.example                     # Configuration templates (no secrets)
 ```
 
-This is an external volume and must already exist on the computer. Keep this binding to use the local database that was migrated and verified. The current project uses one `compose.yaml`; no `compose.override.yaml` is required.
+## Running Locally
 
-If you need to configure local credentials and do not already have `.env.local`, copy the example:
+### Requirements
+- **JDK 17+** (`java -version`). Maven is downloaded by the wrapper on first run.
+- **Docker** with Docker Compose v2, for the local PostgreSQL.
+- **Node.js 18+**, only to run the frontend tests.
+
+### Quick start: fresh demo database (recommended for a new clone)
 
 ```sh
-cp .env.local.example .env.local
-```
+git clone https://github.com/optimus889/hikyu-bank.git
+cd hikyu-bank
+chmod +x start.sh backend/mvnw
 
-Edit its values to match the existing database:
+# 1. Start an isolated PostgreSQL 17 on 127.0.0.1:55432 (new volume)
+docker compose -p hikyu-bank-test -f compose.test.yaml up -d --wait database
 
-```dotenv
-HIKYU_DB_NAME=hikyu_bank
-HIKYU_DB_PORT=5432
-HIKYU_DB_USER=hikyu
-HIKYU_DB_PASSWORD=YOUR_EXISTING_LOCAL_DATABASE_PASSWORD
-```
-
-Without custom settings, the default local password is `hikyu_local_demo`. Changing the settings file does not change the password stored in an existing volume.
-
-`./start.sh local` starts the database service, waits for it to become healthy, and starts Spring Boot.
-
-## Cloud Database Setup
-
-Reuse your configured `.env.supabase`. If it is missing, create it from the template:
-
-```sh
-cp .env.supabase.example .env.supabase
-```
-
-Replace the placeholders with your existing database connection details:
-
-```dotenv
-HIKYU_DB_URL=jdbc:postgresql://YOUR_DATABASE_HOST:5432/postgres?sslmode=require
-HIKYU_DB_USER=YOUR_DATABASE_USERNAME
-HIKYU_DB_PASSWORD=YOUR_DATABASE_PASSWORD
-```
-
-Use the database password, not a Supabase API key. Keep credentials separate from the JDBC URL. Configuration files use literal `KEY=VALUE` lines; do not include `export` or shell variable expressions.
-
-Keep `.env.supabase` private. The launcher loads this file and starts Spring Boot without starting Docker. An existing V4 database requires explicit approval for the new V5 extension migration; see the upgrade instructions below.
-
-## Windows
-
-Open Command Prompt in the project root and choose one mode:
-
-```bat
-start.cmd local
-```
-
-```bat
-start.cmd cloud
-```
-
-Run `start.cmd` without an argument to display the selection menu. The launcher requires Windows PowerShell 5.1 or later. In PowerShell, use `.\start.cmd local` or `.\start.cmd cloud`.
-
-Configure `.env.local` / `.env.supabase` as described above. Local mode also requires Docker and the external data volume specified in `compose.yaml`.
-
-## Demo Sign-In
-
-| User | Username |
-|---|---|
-| Gospelhope David | `gospelhope.david` |
-| Cheng-Yang Lee | `chengyang.lee` |
-| Mingyu Fan | `mingyu.fan` |
-
-The default demo password is **HikyuDemo2026!**. The fixed default card PINs are **1037** (Cheng-Yang Lee), **5842** (Gospelhope David), and **9061** (Mingyu Fan), unless changed in Settings. If credentials were changed in the database, use the current credentials.
-
-After entering the username and password, select SMS or email. The six-digit verification code appears on the demo page. Both SMS and email verification require the six-digit code AND your permanent four-digit card PIN. This simulation does not send real SMS messages or emails.
-
-## Stop or Switch Modes
-
-Press **Ctrl+C** in the running terminal to stop Spring Boot. To switch databases, stop the backend first, then run the other startup command and sign in again.
-
-To stop the local PostgreSQL container while preserving its data:
-
-```sh
-docker compose stop database
-```
-
-Stopping cloud-mode Spring Boot closes its connections; it does not pause Supabase.
-
-## Common Startup Problems
-
-| Problem | Action |
-|---|---|
-| `Permission denied` | Run `chmod +x start.sh backend/mvnw`. |
-| Java is missing | Install JDK 17+ and check `java -version` and `javac -version`. |
-| Maven download fails | Check Internet access and retry the startup command. |
-| Docker is unavailable | Start Docker Desktop before using local mode. |
-| External volume is missing | Use the computer containing the existing volume, or configure an intended database before starting. |
-| Local database rejects the password | Use the credentials stored in the original data volume. |
-| Cloud connection fails | Check `.env.supabase`, the host, database credentials, TLS, and network access. |
-| Port 8080 is occupied | Stop the previous backend, or use `PORT=8081 ./start.sh local` / `PORT=8081 ./start.sh cloud` on macOS/Linux. |
-| Wrong page or 404 | Open the Spring Boot URL, not Live Server or a separate static server. |
-| Old UI is displayed | Stop the previous backend, start this project, and hard-refresh the browser. |
-
-For local database diagnostics:
-
-```sh
-docker compose ps database
-docker compose logs database
-```
-
-Keep all applied Flyway migration files unchanged: Spring Boot uses them to validate the database version at startup.
-
-## V5 Features
-
-- Pay & Transfer: active Checking ↔ Everyday Saving transfers require a simulated SMS or email code. Payments to another Hikyu user require your permanent card PIN plus a simulated SMS or email code. Both provide confirmation, receipts, two linked ledger legs, persistent idempotency, concurrency protection and inbox notifications.
-- Transactions: server-side date/absolute amount/type/account/category/search filters, stable sorting, pagination and owned transaction details.
-- Settings: account nickname, automatic low-balance/large-transfer preferences, password change, user-selected PIN change and sign-out of all sessions.
-- Registration: choose a username, password and permanent four-digit card PIN. Each new demo user receives synthetic opening balances of $1,000 Checking and $200 Saving. These are simulated opening balances, not income transactions.
-- Assistant: local rules by default, optional OpenAI adapter disabled without configuration. Internal transfers are excluded from income/spending.
-
-PINs are permanent credentials, not one-time verification codes. Leading zeros are supported. Registration and PIN-change responses do not echo PINs. Only hashes are stored. The three built-in profiles have different fixed defaults; changed PINs survive restarts.
-
-## Start Safely With a Separate Demo Database
-
-This optional test Compose file creates a NEW data volume and binds PostgreSQL to port 55432. It does not mount your V4 volume.
-
-```sh
-docker compose -p hikyu-bank-batch2-test -f compose.test.yaml up -d --wait database
+# 2. Run the app; Flyway applies V1–V8 and demo profiles are seeded
 cd backend
 HIKYU_DB_URL=jdbc:postgresql://127.0.0.1:55432/hikyu_extension_demo \
-HIKYU_DB_USER=hikyu HIKYU_DB_PASSWORD=hikyu_test_only ./mvnw spring-boot:run
+HIKYU_DB_USER=hikyu HIKYU_DB_PASSWORD=hikyu_test_only \
+./mvnw spring-boot:run
 ```
 
-Open http://localhost:8080/login.html. Sign in with a built-in demo profile, or use **Create a demo account**. The initialization script also creates `hikyu_bank_test` for automated tests.
+When the log shows `Started HikyuBankApplication`, open **http://localhost:8080/login.html**. The UI and API share one origin, so no separate frontend server is needed. Health check: `curl http://localhost:8080/api/v1/health`.
+
+### Using the launcher
 
 ```sh
+./start.sh local    # Docker PostgreSQL via compose.yaml, then ./mvnw spring-boot:run
+./start.sh cloud    # Supabase PostgreSQL from .env.supabase (no Docker needed)
+```
+
+`compose.yaml` mounts an existing external volume (`hikyu-bank-project_hikyu_postgres_data`) and fails if that volume doesn't exist. On a fresh machine, either use the quick start above or create the volume first:
+
+```sh
+docker volume create hikyu-bank-project_hikyu_postgres_data
+```
+
+For cloud mode, copy `.env.supabase.example` to `.env.supabase` and fill in your own database credentials. Windows users can run `start.cmd local` or `start.cmd cloud`.
+
+### Demo accounts
+
+| User | Username | Password | PIN |
+|---|---|---|---|
+| Mingyu Fan | `mingyu.fan` | `HikyuDemo2026!` | `9061` |
+| Cheng-Yang Lee | `chengyang.lee` | `HikyuDemo2026!` | `1037` |
+| Gospelhope David | `gospelhope.david` | `HikyuDemo2026!` | `5842` |
+
+After the password step, choose SMS or email. The six-digit code is shown on the page because delivery is simulated. Then enter the code and PIN. You can also create a new account with **Create a demo account**.
+
+To stop: press `Ctrl+C`, then run `docker compose -p hikyu-bank-test -f compose.test.yaml down` (add `-v` to delete the data).
+
+## Configuration
+
+Settings come from environment variables. The launchers read them from literal `KEY=VALUE` files that are git-ignored. Copy a template to get started:
+
+| Template | Copy to | Used by |
+|---|---|---|
+| [`.env.local.example`](.env.local.example) | `.env.local` | `./start.sh local` |
+| [`.env.supabase.example`](.env.supabase.example) | `.env.supabase` | `./start.sh cloud` |
+| [`.env.extensions.example`](.env.extensions.example) | `.env.extensions` | Assistant and migration flags |
+| [`.env.example`](.env.example) | `.env` | Fallback for local mode |
+
+| Variable | Purpose | Required | Default / example |
+|---|---|---|---|
+| `HIKYU_DB_URL` | JDBC URL of the PostgreSQL database | Cloud mode / manual run | `jdbc:postgresql://localhost:5432/hikyu_bank` |
+| `HIKYU_DB_USER` | Database user | Cloud mode | `hikyu` |
+| `HIKYU_DB_PASSWORD` | Database password | Cloud mode | Local demo default only; set your own |
+| `HIKYU_DB_NAME`, `HIKYU_DB_PORT` | Local Docker database name and port (launcher builds the URL) | No | `hikyu_bank`, `5432` |
+| `SUPABASE_DB_HOST` / `_PORT` / `_NAME` / `_USER` / `_PASSWORD` | Alternative to `HIKYU_DB_URL` for Supabase | No | `YOUR_SESSION_POOLER_HOST` … |
+| `PORT` | HTTP port | No | `8080` |
+| `SERVER_ADDRESS` | Bind address | No | `127.0.0.1` |
+| `HIKYU_SEED_ENABLED` | Seed the three demo profiles on startup | No | `true` |
+| `HIKYU_DEMO_PASSWORD` | Password for seeded demo profiles | No | `HikyuDemo2026!` |
+| `HIKYU_EXTENSION_MIGRATION_APPROVED` | Allow upgrading an existing older database to the V5 schema | No | `false` |
+| `HIKYU_UUID_MIGRATION_APPROVED` | Allow the one-time integer-to-UUID migration on an existing cloud database | No | `false` |
+| `HIKYU_AI_MODE` | Assistant implementation; `demo` = rule engine | No | `demo` |
+| `HIKYU_AI_KEY`, `HIKYU_AI_MODEL`, `HIKYU_AI_URL`, … | Reserved for the unused OpenAI adapter; leave blank | No | *(blank)* |
+| `HIKYU_TEST_DB_URL` / `_USER` / `_PASSWORD` | Test database (must be named `hikyu_bank_test`) | For `./mvnw test` | See [Testing](#testing) |
+
+Never commit real `.env*` files. `.gitignore` excludes everything except the `*.example` templates.
+
+## API
+
+Base path is `/api/v1`. Requests and responses are JSON (except the CSV export), and authentication uses the session cookie. All write requests need the header `X-Hikyu-Request: web`. Errors use the shape `{ "code": "...", "message": "..." }`.
+
+| Method | Path | Description | Auth |
+|---|---|---|---|
+| GET | `/health` | Liveness and storage mode | No |
+| POST | `/auth/register` | Register a user (password + PIN); opens demo accounts | No |
+| POST | `/auth/login` | Verify username/password → challenge | No |
+| POST | `/auth/code` | Issue a simulated SMS/email code | No |
+| POST | `/auth/verify` | Verify code + PIN → session | No |
+| GET | `/auth/session` | Current session profile | Session cookie |
+| POST | `/auth/logout` | End current session | No |
+| GET | `/auth/demo-profiles` | Public demo profile hints | No |
+| GET | `/accounts` · `/accounts/{id}` | List / get own accounts | Yes |
+| GET | `/accounts/products` | Products available to open | Yes |
+| POST | `/accounts` | Open a new account | Yes |
+| PATCH | `/accounts/{id}/nickname` | Rename an account | Yes |
+| POST | `/payment-verifications` | Issue a payment code bound to a transfer or peer payment | Yes |
+| POST | `/transfers` | Own-account transfer (requires payment code) | Yes |
+| GET | `/transfers` | Recent transfer receipts | Yes |
+| POST | `/payments/recipient` | Look up a peer recipient by username | Yes |
+| POST | `/payments` | Peer-to-peer payment (PIN + payment code) | Yes |
+| GET | `/payments` | Sent and received peer payments | Yes |
+| GET | `/banking/catalog` | Spending categories and billers | Yes |
+| POST | `/banking/verifications` | Issue a code for a purchase, repayment or bill | Yes |
+| POST | `/banking/operations` | Execute purchase / credit repayment / bill payment | Yes |
+| GET | `/banking/operations` | Recent operation receipts | Yes |
+| GET · POST | `/payees` | List / create saved payees | Yes |
+| PATCH · DELETE | `/payees/{id}` | Edit / soft-delete a payee | Yes |
+| GET | `/cards` | Card controls | Yes |
+| PATCH | `/cards/{id}` | Lock / unlock a card | Yes |
+| GET · POST | `/budgets` | List (by month) / create budgets | Yes |
+| PUT · DELETE | `/budgets/{id}` | Update / delete a budget | Yes |
+| GET | `/statements.csv` | CSV statement export | Yes |
+| GET | `/transactions` | Transactions (optional `accountId`) | Yes |
+| GET | `/transactions/search` | Filtered, sorted, paginated search | Yes |
+| GET | `/transactions/{id}` | Transaction detail | Yes |
+| GET · POST | `/alerts` | List / create reminder rules | Yes |
+| PATCH · PUT · DELETE | `/alerts/{id}` | Toggle / update / delete a rule | Yes |
+| GET | `/notifications` | Inbox | Yes |
+| PATCH | `/notifications/{id}` · `/notifications/read-all` | Mark read | Yes |
+| DELETE | `/notifications/{id}` | Delete a notification | Yes |
+| POST | `/notifications/test` | Create a test notification | Yes |
+| GET · PUT | `/settings/preferences` | Notification preferences | Yes |
+| POST | `/settings/password` | Change password (revokes sessions) | Yes |
+| GET | `/settings/security` | PIN/session rules | Yes |
+| POST | `/settings/security/pin` | Change PIN (revokes sessions) | Yes |
+| POST | `/settings/security/logout-all` | Sign out all sessions | Yes |
+| GET | `/assistant/status` | Assistant mode | Yes |
+| POST | `/assistant/messages` | Ask the rule-based assistant | Yes |
+
+Request and response contracts are in [docs/API.md](docs/API.md). A Postman collection and environment are in [docs/postman/](docs/postman/).
+
+## Testing
+
+The backend tests run against a **real PostgreSQL database**, not an in-memory substitute. To keep test data away from your app database, the tests refuse to run unless the database is named `hikyu_bank_test`.
+
+```sh
+# Test database (creates hikyu_bank_test on port 55432)
+docker compose -p hikyu-bank-test -f compose.test.yaml up -d --wait database
+
+# Backend: 93 tests
 cd backend
 HIKYU_TEST_DB_URL=jdbc:postgresql://127.0.0.1:55432/hikyu_bank_test \
-HIKYU_TEST_DB_USER=hikyu HIKYU_TEST_DB_PASSWORD=hikyu_test_only ./mvnw test
+HIKYU_TEST_DB_USER=hikyu HIKYU_TEST_DB_PASSWORD=hikyu_test_only \
+./mvnw test
+
+# Frontend: 18 tests
 cd ../frontend
 npm test
+
+# Launcher script tests: 14 tests
 cd ..
 python3 scripts/tests/test_startup.py
 ```
 
-Run each command block from the project root in a separate terminal. Tests only accept a database named `hikyu_bank_test`. The integration tests intentionally create synthetic users, exercise concurrent transfers, and temporarily install a rollback-test trigger in that test database. Never point tests at the existing app database.
+| Suite | Tests | Scope |
+|---|---|---|
+| API integration (`BankApiIntegrationTest`, `ExtensionIntegrationTest`, `PaymentIntegrationTest`, `BankingBatchIntegrationTest`) | 74 | `@SpringBootTest` + MockMvc end-to-end through HTTP: auth flow, session revocation, ownership isolation, transfers, peer payments, payment codes, idempotent replay and conflicts, concurrent transfers and overdraw races, forced-failure rollback, card locks, credit limits, bill pay, budgets, CSV export |
+| PostgreSQL constraints (`PostgresConstraintTest`) | 12 | Schema-level guarantees: foreign keys, `CHECK`s, uniqueness, non-negative balances |
+| AI adapter (`OpenAiAdapterTest`) | 7 | Configuration guards and error mapping of the unused adapter, against a mocked HTTP client |
+| Frontend (`node:test`) | 18 | API client, form validation, rendering and banking view logic |
 
-## Upgrade an Existing V4 Database Later
+Detailed results are in [docs/TEST-RESULTS.md](docs/TEST-RESULTS.md), and manual acceptance steps are in [docs/MANUAL-TESTS.md](docs/MANUAL-TESTS.md).
 
-V1–V4 SQL files are byte-identical to the uploaded source. V5 adds tables and columns and changes the initial PINs of the built-in demo users once. Original users, accounts, transactions, alerts and notification records are retained.
+## Screenshots
 
-The launcher stops before upgrading an existing V4 database unless `HIKYU_EXTENSION_MIGRATION_APPROVED=true` is explicitly set. Validate a separate restored copy and retain a backup first. For an intended upgrade, copy `.env.extensions.example` to `.env.extensions` and set that approval flag there, then use `./start.sh local` or `./start.sh cloud` (Windows: `start.cmd local` / `start.cmd cloud`). The normal `compose.yaml` still points at your original external volume. Approval is an upgrade choice, not a testing requirement for a fresh database.
+<!-- Replace the placeholders below with real screenshots, e.g. docs/screenshots/*.png -->
 
-After a completed upgrade, V5 starts without reapplying the PIN initialization. Do not run the V4 app against a V5-upgraded database. The separate test database requires no upgrade approval.
-
-## OpenAI Is Reserved and Disabled
-
-Copy `.env.extensions.example` to `.env.extensions` for the launchers. Keep these defaults:
-
-```dotenv
-HIKYU_AI_MODE=demo
-HIKYU_AI_KEY=
-HIKYU_AI_MODEL=
-```
-
-Demo mode creates no OpenAI HTTP client and makes no provider calls. To enable later, configure your private server key and an available Chat Completions model, set `HIKYU_AI_MODE=openai`, and restart. Java computes aggregates; OpenAI receives your question and balances/category totals, not stored names, contacts, PINs or account IDs. User-entered question text is forwarded as typed.
-
-The adapter uses `POST /v1/chat/completions`, `model`, `messages`, `store:false`, `max_completion_tokens`, and reads `choices[0].message.content`. Timeout defaults to 10 seconds, output budget to 512 tokens, and application limit to 10 requests/minute/user. Keys and model are deliberately blank. OpenAI mode with missing configuration starts successfully and responds with 503 `AI_NOT_CONFIGURED` when asked. HTTPS is required; local HTTP is an explicit test-only option.
-
-## Documents
-
-- [API contracts](docs/API.md)
-- [Database migration and compatibility](docs/MIGRATION.md)
-- [Validation results](docs/TEST-RESULTS.md)
-- [Manual test checklist](docs/MANUAL-TESTS.md)
-- Postman collection/environment: `docs/postman/`
-- Original V4 documents are retained under `docs/v4-reference/` and describe the uploaded baseline, not V5 test results.
-
-No real OpenAI call, email, SMS, payment network or live Supabase upgrade was performed. Batch 2 implements simulated purchases, credit repayment, immediate Bill Pay, budgets, CSV export, card locking and saved recipients. PDF statements, scheduled payments/reminders and real financial integrations remain future work.
-
-## Login Correction
-
-SMS and email login both use username/password followed by the six-digit simulated code AND the permanent four-digit card PIN. Internal transfer confirmation requires a payment code only. Payments to other users require both the PIN and a payment code.
-
-The Demo profile selector checks `/api/v1/auth/demo-profiles` and shows only the selected built-in user's still-valid initial credentials. If that PIN or password has been changed, the old default is hidden and the page asks for the current credential. Custom credentials are stored as hashes and cannot be recovered for display. They are never returned by the Demo status endpoint.
-
-
-## Pay & Transfer walkthrough
-
-1. Sign in and select **Pay & Transfer** in the top navigation (or mobile menu).
-2. **Between my accounts:** choose two different active deposit accounts and enter an amount/note. Select **Review transfer**, choose SMS or email, then **Request verification code**. Enter the displayed six-digit demo code and confirm. No card PIN is required for this workflow.
-3. **To another person:** select your source account, enter a Hikyu username such as `gospelhope.david`, and select **Verify recipient**. Check the name and masked Checking account. Enter amount/note and select **Review payment**. Enter your current card PIN and request/enter an SMS or email demo code before confirming.
-4. The receipt, balances and recent activity are saved in PostgreSQL. The recipient sees the incoming payment after refreshing/signing in; both users receive an inbox receipt. Completed financial entries cannot be deleted.
-
-Payment codes are separate from login codes, valid for five minutes, bound to the current session and exact payment details, and locked after five wrong entries. Issuance is limited to ten codes per user in ten minutes. Editing the payment requires a new code. A retry retains the same request key, and a completed replay only returns its original receipt. Codes are shown in the UI for simulation; no real SMS or email is sent.
-
-Database additions in this revision: **V6** (peer payments/linked transaction kind/event deduplication) and **V7** (payment-code authorization). Existing V1–V5 files are unchanged. Validate a restored copy before directing the normal launchers at an existing database; normal startup applies pending migrations.
-
-Figma updates: [Pay & Transfer desktop](https://www.figma.com/design/qHd626nmXLZRuxvIESJx4b/Hikyu-Bank?node-id=2042-143). Desktop/mobile entry and confirmation screens use the existing Inter typography and navy/blue tokens.
-
-
-## UI and login correction
-
-Transaction names are interactive text with no button border/background; other row content is informational. Form validation messages are English regardless of browser/server locale. Settings uses the same navy/blue controls as the rest of the app. Demo hints say **Card PIN**; the previous email-only note is removed. Both SMS and email login require a code and card PIN. Internal payments still require a payment code only; peer payments require PIN plus code. No migration or PIN reset is introduced by this correction.
-
-
-## Batch 2 features and navigation
-
-Use **Banking** in the top navigation (mobile: open the menu). Its six tabs are:
-
-| Tab | Behavior |
+| Sign-in | Overview |
 |---|---|
-| Simulate purchase | Active unlocked Checking debit card or credit card; merchant/category/amount/note; review, card PIN + SMS/email demo code; receipt |
-| Credit repayment | Own active Checking/Saving → own active credit account; reduces deposit balance, outstanding debt and unpaid minimum due; blocks overpayment |
-| Bill Pay | Immediate mock payment to a saved demo biller/reference; card PIN + payment code; no scheduled/external payment |
-| Cards | Lock/unlock the user's simulated debit/credit card; locked cards reject new purchases but allow account transfers and credit repayments |
-| Budgets | Create/edit/delete monthly category budgets; actual spending, remaining amount, progress and over-budget status |
-| Saved recipients | Create/edit/delete a known Hikyu recipient or demo biller; completed financial history is retained |
+| _Screenshot placeholder_ | _Screenshot placeholder_ |
 
-**Pay & Transfer → To another person** now offers a saved-recipient selector. Selecting one still requires authoritative recipient verification before payment. **Transactions → Export a CSV statement** downloads only the signed-in user's accounts within inclusive dates. CSV covers at most 367 days / 10,000 records and protects text fields from spreadsheet formula execution.
+| Pay & Transfer | Transaction history |
+|---|---|
+| _Screenshot placeholder_ | _Screenshot placeholder_ |
 
-Credit purchases increase outstanding debt; debit purchases and bills reduce deposit funds. Credit repayments create two linked `credit_payment` legs and are excluded from income/spending and budgets. Internal transfers are also excluded. Outgoing peer payments count as spending under Peer transfer. Budgets use UTC posting dates and calendar months.
+## Team
 
-The built-in demo profiles have active credit accounts. Newly registered profiles start with Checking and Everyday Saving only; use a built-in profile for credit purchase/repayment tests. No new credit-approval/underwriting workflow was added.
+| Member | Role |
+|---|---|
+| **Cheng-Yang Lee** | Frontend |
+| **Mingyu Fan** | Backend |
+| **Gospelhope David** | API and documentation |
 
-V8 adds card controls, saved payees, financial operations, budgets and reminder deduplication. Applied **V1–V7 bytes are unchanged**. No private configuration is included; copy your own `.env.local`/`.env.supabase` privately when using normal launchers. Validate an independent restored V7 copy first. A normal V7 startup with this build applies V8 automatically; do not leave `SPRING_FLYWAY_TARGET` pinned below 8. Existing V4 approval rules remain in place.
+## Versions
 
-## First test in a separate database
-
-Use an explicit project name to keep test containers separate from the normal database:
-
-```sh
-docker compose -p hikyu-bank-batch2-test -f compose.test.yaml up -d --wait database
-(
-  unset SPRING_FLYWAY_TARGET
-  export HIKYU_DB_MODE=local
-  export HIKYU_DB_URL=jdbc:postgresql://127.0.0.1:55432/hikyu_extension_demo
-  export HIKYU_DB_USER=hikyu
-  export HIKYU_DB_PASSWORD=hikyu_test_only
-  export HIKYU_AI_MODE=demo
-  export PORT=8081
-  cd backend
-  ./mvnw spring-boot:run
-)
-```
-
-Open http://localhost:8081/login.html. The test Compose creates `hikyu_bank_test` for automated tests. In another terminal, from the project root:
-
-```sh
-(
-  cd backend
-  HIKYU_TEST_DB_URL=jdbc:postgresql://127.0.0.1:55432/hikyu_bank_test \
-  HIKYU_TEST_DB_USER=hikyu HIKYU_TEST_DB_PASSWORD=hikyu_test_only ./mvnw test
-)
-(cd frontend && npm test)
-python3 scripts/tests/test_startup.py
-```
-
-See `docs/BATCH2.md`, `docs/API.md`, `docs/MANUAL-TESTS.md` and `docs/TEST-RESULTS.md`. Import both Postman files under `docs/postman/`, set base_url to http://localhost:8081/api/v1, and run sequentially against a seeded test database. The collection creates synthetic records and retains completed financial history. Repeat in a fresh disposable database for the original assertions.
-
-Figma: [Banking desktop](https://www.figma.com/design/qHd626nmXLZRuxvIESJx4b/Hikyu-Bank?node-id=2063-95). Editable desktop/mobile frames cover all six tabs, confirmation and CSV export. These are mock design states; the running application's values come from PostgreSQL.
+**V5 is the final version of the core system** and is what this branch contains. V6–V10 were course deliverables that deployed the system onto low-code platforms (Saltcorn, Flowable, Zapier, etc.). They are preserved on the [`course-deliverables`](https://github.com/optimus889/hikyu-bank/tree/course-deliverables) branch and the [`course-archive-v10`](https://github.com/optimus889/hikyu-bank/tree/course-archive-v10) tag.
